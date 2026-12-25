@@ -60,6 +60,7 @@
           const savedImages = new Map(oldImages.map(i => [i.path, i.blob]));
           const blobs = new Map(deck.imagePaths.map(path => [path, imageFiles.get(path) || savedImages.get(path)]));
           for (const [path, blob] of blobs) if (!blob) throw new Error(`Missing image: ${path}. Import a ZIP containing this image.`);
+          if(oldProgress && oldProgress.schedulerVersion!==SCHEDULER_VERSION) throw Error("Keep this deck until its progress can be migrated.");
           const compatible = oldProgress?.schedulerVersion === SCHEDULER_VERSION;
           const cards = Object.fromEntries(deck.cards.map(card => {
             const old = previousCards.get(card.id);
@@ -69,7 +70,7 @@
           const now = Date.now();
           decks.put({...deck, createdAt: oldDeck?.createdAt || now, updatedAt: now});
           progress.put({deckId: deck.id, schedulerVersion: SCHEDULER_VERSION, cards,
-            dailyIntroduction: oldProgress?.dailyIntroduction, updatedAt: now});
+            dailyIntroduction: oldProgress?.dailyIntroduction, activity:oldProgress?.activity||{}, updatedAt: Math.max(now,(oldProgress?.updatedAt||0)+1)});
           for (const old of oldImages) images.delete([deck.id, old.path]);
           for (const [path, blob] of blobs) images.put({deckId: deck.id, path, blob});
           done({updated: Boolean(oldDeck)});
@@ -90,7 +91,7 @@
       };
     });
   }
-  function rate(db, deckId, cardId, rating, newLimit, now = new Date()) {
+  function rate(db, deckId, cardId, rating, newLimit, now = new Date(), expectedRevision) {
     return transaction(db, ["decks", "progress"], "readwrite", (tx, done, fail) => {
       let deck, record, reads = 0;
       const ready = () => {
@@ -98,6 +99,7 @@
         try {
           if (!deck || !record) throw new Error("This deck was removed. Please select another deck.");
           if (record.schedulerVersion !== SCHEDULER_VERSION) throw new Error("Unsupported scheduler version; progress has not been changed.");
+          if(expectedRevision!==undefined && record.updatedAt!==expectedRevision) throw Error("This deck changed in another tab. Please rate again.");
           if (![1,2,3,4].includes(rating)) throw new Error("Invalid rating.");
           const queue = global.StudyPolicy.queueForCollection({cards: deck.cards, stateFor: c => record.cards[c.id], states: global.FSRS.State, newLimit, introduction: record.dailyIntroduction, now});
           if (!queue.queue.includes(cardId)) throw new Error("This card is no longer available. The study queue has been refreshed.");
@@ -108,7 +110,11 @@
             const daily = global.StudyPolicy.dailyIntroductions(record.dailyIntroduction, now);
             record.dailyIntroduction = {date: daily.date, count: daily.count + 1};
           }
-          record.updatedAt = now.getTime();
+          const day=global.StudyPolicy.calendarDayKey(now);
+          record.activity ||= {};
+          const counts=record.activity[day] ||= [0,0,0,0];
+          counts[rating-1]++;
+          record.updatedAt = Math.max(now.getTime(),record.updatedAt+1);
           tx.objectStore("progress").put(record);
           done(record);
         } catch (error) { fail(error); }
@@ -117,5 +123,45 @@
       tx.objectStore("progress").get(deckId).onsuccess = e => { record = e.target.result; ready(); };
     });
   }
-  global.DeckStorage = Object.freeze({DB_NAME, DB_VERSION, SCHEDULER_VERSION, open, snapshot, image, importDeck, removeDeck, rate});
+  function undo(db, previous, revision){
+    return transaction(db,["progress"],"readwrite",(tx,done,fail)=>{
+      const store=tx.objectStore("progress");
+      store.get(previous.deckId).onsuccess=e=>{
+        if(e.target.result?.updatedAt!==revision) return fail(Error("This deck changed. Refresh before continuing."));
+        store.put({...previous,updatedAt:Math.max(Date.now(),revision+1)});
+      };
+    });
+  }
+  function archive(db){
+    return transaction(db,["decks","progress","images"],"readonly",(tx,done)=>{
+      const result={};
+      for(const key of ["decks","progress","images"])
+        tx.objectStore(key).getAll().onsuccess=e=>{result[key]=e.target.result;};
+      done(result);
+    });
+  }
+  // Restore adds copies on ID collision. No existing records are replaced.
+  function merge(db,items){
+    return transaction(db,["decks","progress","images"],"readwrite",(tx,done,fail)=>{
+      const store=tx.objectStore("decks");
+      store.getAllKeys().onsuccess=e=>{
+        try{
+          const used=new Set(e.target.result);
+          let first;
+          for(const {deck,progress,images} of items){
+            const conflict=used.has(deck.id);
+            const id=conflict?crypto.randomUUID():deck.id;
+            used.add(id); first ||= id;
+            const title=conflict?deck.title.slice(0,285)+" (restored)":deck.title;
+            store.add({...deck,id,title,updatedAt:Date.now()});
+            tx.objectStore("progress").add({...progress,deckId:id,updatedAt:Date.now()});
+            for(const [path,blob] of images)tx.objectStore("images").add({deckId:id,path,blob});
+          }
+          done(first);
+        }catch(error){fail(error)}
+      };
+    });
+  }
+  global.DeckStorage = Object.freeze({DB_NAME, DB_VERSION, SCHEDULER_VERSION, open, snapshot, image, importDeck, removeDeck, rate, undo, archive, merge});
 })(globalThis);
+

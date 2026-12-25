@@ -82,3 +82,12 @@ pnpm run test:browser
 Las pruebas requieren Node.js 20 o superior. `BROWSER_EXECUTABLE` permite usar un Chrome/Chromium local en lugar del navegador de Playwright. Las pruebas de navegador abren un servidor efímero y un perfil aislado, sin tocar tus decks personales.
 
 Consulta [`DESIGN_DECISIONS.md`](DESIGN_DECISIONS.md) para el esquema, la comparación de fuentes, la política exacta y el aislamiento; [`VERIFICATION.md`](VERIFICATION.md) para los resultados y límites de la verificación.
+
+## Estudio y seguimiento
+
+Solo **Daily review** califica con FSRS. Los botones anticipan el intervalo estimado. **Undo rating** revierte la última calificación del mazo durante la sesión si el registro sigue intacto. **View progress** muestra actividad desde esta actualización y distingue la recuperación declarada (Hard, Good o Easy) de la estimación FSRS para tarjetas en fase de repaso.
+
+**Reverse** empieza por el reverso. **Kanji reading** busca una palabra con kanji seguida de su lectura en kana entre paréntesis, tras un punto medio o en un campo de ejemplo que solo contenga kana. Acepta hiragana o katakana. **Difficult cards** selecciona tarjetas con lapsos o dificultad elevada. **Free practice** mezcla todo el mazo. Estas rondas de hasta diez tarjetas no cambian el calendario. **Try a sample** es temporal.
+
+En **Manage decks**, **Save a copy** descarga un archivo .jfc con todos los mazos, imágenes y progreso. **Restore a copy** valida los datos y agrega los mazos en una sola operación. Si el identificador ya existe, crea una copia independiente. La copia contiene información sin cifrar. Guárdala en privado.
+
